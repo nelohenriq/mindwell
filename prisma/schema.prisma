@@ -1,0 +1,567 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Core User Management
+model User {
+  // Core Identity
+  id              String   @id @default(cuid())
+  email           String   @unique
+  emailVerified   DateTime?
+  passwordHash    String?  // Only for email auth
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Privacy & Compliance
+  privacySettings Json     @default("{}") // GDPR consent, data sharing preferences
+  deletedAt       DateTime? // Soft delete for GDPR compliance
+  lastLoginAt     DateTime?
+  loginCount      Int      @default(0)
+  
+  // Relations
+  profile              UserProfile?
+  moodEntries          MoodEntry[]
+  journalEntries       JournalEntry[]
+  copingStrategies     UserCopingStrategy[]
+  crisisEvents         CrisisEvent[]
+  professionalConnections ProfessionalConnection[]
+  supportGroupMemberships SupportGroupMember[]
+  groupMessages GroupMessage[]
+
+  // Analytics (anonymized)
+  userProgress         UserProgress?
+  subscription         Subscription?
+  usageLimits          UsageLimits?
+  session              Session[]
+  accounts             Account[]
+  
+  @@index([email])
+  @@index([createdAt])
+  @@map("users")
+}
+
+// User Profiles (Privacy-First)
+model UserProfile {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Minimal PII (encrypted in application)
+  displayName     String   @default("")
+  timezone        String   @default("UTC")
+  locale          String   @default("en")
+  
+  // Preferences (non-PII)
+  theme           String   @default("system") // light, dark, system
+  language        String   @default("en")
+  notifications   Json     @default("{}")
+  
+  // Mental Health Context (user-controlled)
+  mentalHealthGoals Json   @default("[]")
+  selectedTags     Json    @default("[]") // User's focus areas
+  
+  // Timestamps
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([userId])
+  @@map("user_profiles")
+}
+
+// Authentication Models (NextAuth.js)
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// Mood Tracking (Core Feature)
+model MoodEntry {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Mood Data (encrypted in application)
+  moodScore       Int      // 1-10 scale
+  energyLevel     Int?     // 1-10 scale
+  anxietyLevel    Int?     // 1-10 scale
+  stressLevel     Int?     // 1-10 scale
+  
+  // Context (optional, encrypted in application)
+  notes           String?  @db.Text
+  triggers        String?  // Comma-separated triggers
+  activities      String?  // JSON array of activities
+  location        String?  // Optional location context
+  
+  // Metadata
+  isPrivate       Boolean  @default(true)
+  moodDate        DateTime @default(now()) // Actual date (can be backdated)
+  timeOfDay       String?  // morning, afternoon, evening, night
+  
+  // AI Insights (computed, not stored as PII)
+  aiInsights      Json?    // AI-generated insights
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([userId, moodDate])
+  @@index([moodScore])
+  @@index([createdAt])
+  @@map("mood_entries")
+}
+
+// Journal Entries (Core Feature)
+model JournalEntry {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Content (encrypted in application)
+  title           String   @db.VarChar(255)
+  content         String   @db.Text
+  entryDate       DateTime @default(now())
+  
+  // Metadata
+  moodScore       Int?     // Mood during journaling (1-10)
+  isPrivate       Boolean  @default(true)
+  isEncrypted     Boolean  @default(true)
+  wordCount       Int      @default(0)
+  
+  // Categorization
+  tags            String?  // JSON array of tags
+  entryType       String   @default("freeform") // freeform, prompt, structured
+  
+  // AI Analysis (computed, anonymized)
+  sentiment       Json?    // Sentiment analysis results
+  keywords        String?  // Extracted keywords
+  aiSummary       String?  // AI-generated summary
+  
+  // Engagement
+  isFavorite      Boolean  @default(false)
+  isShared        Boolean  @default(false)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([userId, entryDate])
+  @@index([entryType])
+  @@index([isFavorite])
+  @@map("journal_entries")
+}
+
+// Coping Strategies (Core Feature)
+model CopingStrategy {
+  id              String   @id @default(cuid())
+  
+  // Content (may be localized)
+  title           String   @db.VarChar(255)
+  description     String   @db.Text
+  instructions    String?  @db.Text
+  
+  // Metadata
+  category        String   // breathing, mindfulness, cognitive, physical, social, creative
+  difficulty      String   @default("beginner") // beginner, intermediate, advanced
+  duration        Int?     // Estimated duration in minutes
+  isActive        Boolean  @default(true)
+  
+  // Personalization
+  targetMoods     String?  // JSON array of target moods
+  effectiveness   Json?    // User rating data
+  culturalTags    String?  // JSON array of cultural adaptations
+  
+  // Timestamps
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relations
+  userStrategies  UserCopingStrategy[]
+  effectivenessData StrategyEffectiveness[]
+  
+  @@index([category])
+  @@index([difficulty])
+  @@index([isActive])
+  @@map("coping_strategies")
+}
+
+// User Coping Strategy Usage
+model UserCopingStrategy {
+  id              String   @id @default(cuid())
+  userId          String
+  strategyId      String
+  
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  strategy        CopingStrategy @relation(fields: [strategyId], references: [id], onDelete: Cascade)
+  
+  // Usage Data
+  timesUsed       Int      @default(0)
+  lastUsedAt      DateTime?
+  effectiveness   Int?     // User rating 1-5
+  
+  // User's Personal Rating
+  personalRating  Int?     // 1-5 scale
+  notes           String?  @db.Text
+  
+  // Favorites & Collections
+  isFavorite      Boolean  @default(false)
+  isRecommended   Boolean  @default(false) // AI recommended
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@unique([userId, strategyId])
+  @@index([userId])
+  @@index([isFavorite])
+  @@map("user_coping_strategies")
+}
+
+// Crisis Events (Critical Feature)
+model CrisisEvent {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Crisis Information (encrypted in application)
+  crisisType      String   // suicidal_ideation, panic_attack, severe_anxiety, depressive_episode
+  severity        String   @default("medium") // low, medium, high, critical
+  description     String?  @db.Text
+  triggers        String?  // What caused the crisis
+  
+  // Response & Support
+  wasPrevented    Boolean  @default(false)
+  supportProvided Json?    // What support was provided
+  resourcesShared Json?    // Crisis resources shared
+  
+  // Professional Escalation
+  professionalContacted Boolean @default(false)
+  emergencyContacted     Boolean @default(false)
+  
+  // Outcome & Resolution
+  resolved        Boolean  @default(false)
+  resolutionNotes String?  @db.Text
+  followUpNeeded  Boolean  @default(false)
+  
+  // Timestamps
+  occurredAt      DateTime @default(now())
+  resolvedAt      DateTime?
+  createdAt       DateTime @default(now())
+  
+  @@index([userId, occurredAt])
+  @@index([crisisType])
+  @@index([severity])
+  @@index([resolved])
+  @@map("crisis_events")
+}
+
+// Professional Connections (Future Feature)
+model ProfessionalConnection {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Professional Info (encrypted in application)
+  professionalName String
+  professionalType String  // therapist, psychiatrist, counselor, life_coach
+  contactInfo     String?  // Encrypted contact information
+  
+  // Connection Details
+  status          String   @default("pending") // pending, connected, inactive, terminated
+  connectionDate  DateTime?
+  
+  // Session Information
+  sessionCount    Int      @default(0)
+  lastSessionDate DateTime?
+  
+  // Platform Integration
+  externalId      String?  // External professional platform ID
+  integrationType String?  // zoom, telehealth, external
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([userId])
+  @@index([status])
+  @@map("professional_connections")
+}
+
+// User Progress (Analytics)
+model UserProgress {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Progress Metrics (anonymized aggregates)
+  daysTracked     Int      @default(0)
+  averageMood     Float?   // 30-day average
+  moodTrend       String?  // improving, stable, declining
+  
+  // Streaks & Achievements
+  currentStreak   Int      @default(0)
+  longestStreak   Int      @default(0)
+  journalStreak   Int      @default(0)
+  
+  // Goals & Targets
+  moodGoal        Int?     // Target mood score
+  progressToGoal  Float?   // 0-1 scale
+  
+  // Engagement Metrics
+  totalEntries    Int      @default(0)
+  featureUsage    Json     @default("{}") // Usage statistics
+  
+  // Last Updated
+  lastUpdated     DateTime @default(now())
+  createdAt       DateTime @default(now())
+  
+  @@index([userId])
+  @@map("user_progress")
+}
+
+// Support Groups (Community Feature)
+model SupportGroup {
+  id              String   @id @default(cuid())
+  
+  // Group Information
+  name            String   @db.VarChar(255)
+  description     String?  @db.Text
+  category        String   // anxiety, depression, grief, general, etc.
+  
+  // Privacy & Moderation
+  isPrivate       Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  moderatorId     String?  // User ID of moderator
+  
+  // Group Rules & Guidelines
+  rules           String?  @db.Text
+  
+  // Participation
+  maxMembers      Int?     // null for unlimited
+  currentMembers  Int      @default(0)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  // Relations
+  members         SupportGroupMember[]
+  messages        GroupMessage[]
+  
+  @@index([category])
+  @@index([isActive])
+  @@map("support_groups")
+}
+
+// Support Group Members
+model SupportGroupMember {
+  id              String   @id @default(cuid())
+  groupId         String
+  userId          String
+  
+  group           SupportGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Membership Details
+  role            String   @default("member") // member, moderator, admin
+  status          String   @default("active") // active, inactive, banned
+  
+  // Engagement
+  messagesPosted  Int      @default(0)
+  lastActiveAt    DateTime?
+  
+  joinedAt        DateTime @default(now())
+  createdAt       DateTime @default(now())
+  
+  @@unique([groupId, userId])
+  @@index([userId])
+  @@map("support_group_members")
+}
+
+// Group Messages
+model GroupMessage {
+  id              String   @id @default(cuid())
+  groupId         String
+  userId          String
+  
+  group           SupportGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Message Content
+  content         String   @db.Text
+  isAnonymous     Boolean  @default(false)
+  
+  // Moderation
+  isModerated     Boolean  @default(false)
+  isReported      Boolean  @default(false)
+  isDeleted       Boolean  @default(false)
+  
+  // Timestamps
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([groupId, createdAt])
+  @@index([userId])
+  @@map("group_messages")
+}
+
+// Subscription & Billing
+model Subscription {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Billing Details
+  planType        String   @default("free") // free, premium, pro
+  status          String   @default("inactive") // active, inactive, cancelled, past_due
+  
+  // Dates
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  cancelAtPeriodEnd  Boolean  @default(false)
+  
+  // External IDs (for payment processor)
+  stripeCustomerId   String?
+  stripeSubscriptionId String?
+  
+  // Trial Information
+  trialEnd           DateTime?
+  isOnTrial          Boolean  @default(false)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([userId])
+  @@index([status])
+  @@map("subscriptions")
+}
+
+// Usage Limits
+model UsageLimits {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Current Period Usage
+  moodEntriesUsed      Int  @default(0)
+  journalEntriesUsed   Int  @default(0)
+  aiRecommendationsUsed Int @default(0)
+  crisisSupportUsed    Int  @default(0)
+  
+  // Period Information
+  periodStart      DateTime
+  periodEnd        DateTime
+  
+  // Limits (based on subscription)
+  moodEntriesLimit     Int  @default(5)    // free: 5/month
+  journalEntriesLimit  Int  @default(3)    // free: 3/month
+  aiRecommendationsLimit Int @default(10) // free: 10/month
+  crisisSupportLimit   Int  @default(3)    // free: 3/month
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([userId])
+  @@map("usage_limits")
+}
+
+// AI Provider Configurations
+model AIProviderConfiguration {
+  id            String   @id @default(cuid())
+  userId        String
+  providerId    String   // openai, anthropic, google, groq, grok, openrouter, zai
+  apiKey        String   // Encrypted in production
+  selectedModel String?
+  isEnabled     Boolean  @default(true)
+  lastUpdated   DateTime @default(now())
+
+  @@unique([userId, providerId])
+  @@map("ai_provider_configurations")
+}
+
+// AI & Analytics Tables
+model AIRecommendation {
+  id              String   @id @default(cuid())
+  
+  // Recommendation Content
+  type            String   // coping_strategy, journaling_prompt, mood_insight
+  content         String   @db.Text
+  reasoning       String?  @db.Text // Why this recommendation
+  
+  // Personalization Data
+  targetMood      String?  // JSON array of target moods
+  userBehavior    Json?    // Anonymized behavior patterns
+  confidence      Float?   // AI confidence score 0-1
+  
+  // Usage Tracking
+  isUsed          Boolean  @default(false)
+  userRating      Int?     // 1-5 user feedback
+  effectiveness   Json?    // Outcome data
+  
+  createdAt       DateTime @default(now())
+  expiresAt       DateTime @default(now())
+  
+  @@index([type])
+  @@index([createdAt])
+  @@index([expiresAt])
+  @@map("ai_recommendations")
+}
+
+model StrategyEffectiveness {
+  id              String   @id @default(cuid())
+  strategyId      String
+  
+  strategy        CopingStrategy @relation(fields: [strategyId], references: [id], onDelete: Cascade)
+  
+  // Effectiveness Data (anonymized)
+  moodBefore      Int      // Average mood before strategy (1-10)
+  moodAfter       Int      // Average mood after strategy (1-10)
+  improvement     Float    // Calculated improvement score
+  
+  // Context Data
+  contextType     String?  // anxiety, stress, general_wellbeing
+  timeOfUse       String?  // morning, afternoon, evening
+  duration        Int?     // Actual duration in minutes
+  
+  // Demographics (anonymized)
+  ageGroup        String?  // 18-25, 26-35, etc.
+  region          String?  // Geographic region (anonymized)
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([strategyId])
+  @@map("strategy_effectiveness")
+}
